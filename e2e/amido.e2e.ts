@@ -716,4 +716,95 @@ test.describe('Amido E2E Real Browser Acceptance Suite', () => {
 
     await page.screenshot({ path: 'e2e-preview.png', fullPage: false });
   });
+
+  test('11. Edge-case hardening: IME composing guard, zero-move drag history, slider 1-step undo, multi-delete, and extreme margin clamp', async ({
+    page,
+  }) => {
+    const root = page.locator('.stage-surface .amido-container.is-root');
+    await root.locator('> .split-btn.split-right').click();
+    await root.locator('> .split-btn.split-right').click();
+    await root.locator('> .split-btn.split-right').click();
+
+    const c1 = root.locator('> .amido-slot > .amido-container').nth(0);
+    const c2 = root.locator('> .amido-slot > .amido-container').nth(1);
+    const c3 = root.locator('> .amido-slot > .amido-container').nth(2);
+    const c1Id = (await c1.getAttribute('data-container-id'))!;
+    const c3Id = (await c3.getAttribute('data-container-id'))!;
+
+    // 1) Issue #3: Escape while IME is composing must NOT blur textarea or move selection to parent
+    const ta1 = c1.locator('textarea.amido-text-editor');
+    await ta1.click();
+    await ta1.fill('日本語');
+    await ta1.evaluate((el) => {
+      el.focus();
+      const evt = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(evt);
+    });
+    await expect(page.locator('.stage-surface .amido-container.is-primary-selected')).toHaveAttribute(
+      'data-container-id',
+      c1Id,
+    );
+    expect(await ta1.evaluate((el) => document.activeElement === el)).toBe(true);
+
+    // 2) Issue #4a: Clicking a margin handle without dragging must NOT push an empty undo entry
+    const undoBtn = page.locator('header.toolbar button', { hasText: '戻す' });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    const marginBeforeClick = await getInspectorSpacingValues(page, 'Margin (px)');
+    const leftHandle = c1.locator('> .margin-handle.side-left');
+    const hBox = (await leftHandle.boundingBox())!;
+    await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.up();
+    // Clicking undo now must undo the text edit ("日本語" -> ""), NOT a no-op margin drag
+    await undoBtn.click();
+    expect(await ta1.inputValue()).toBe('');
+    // Redo restores text so we stay in clean state
+    await page.locator('header.toolbar button', { hasText: 'やり直し' }).click();
+    expect(await getInspectorSpacingValues(page, 'Margin (px)')).toEqual(marginBeforeClick);
+
+    // 3) Issue #4b: Continuous range slider drag records a single Undo step
+    await c1.click();
+    const borderSection = inspectorSection(page, '枠線・角丸');
+    const radiusRange = borderSection.locator('input[type="range"]').nth(1);
+    await radiusRange.scrollIntoViewIfNeeded();
+    const rBox = (await radiusRange.boundingBox())!;
+    await page.mouse.move(rBox.x + 6, rBox.y + rBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rBox.x + rBox.width * 0.4, rBox.y + rBox.height / 2, { steps: 6 });
+    await page.mouse.move(rBox.x + rBox.width * 0.8, rBox.y + rBox.height / 2, { steps: 6 });
+    await page.mouse.up();
+    const radiusAfterDrag = Number(await borderSection.locator('input.small-num').nth(1).inputValue());
+    expect(radiusAfterDrag).toBeGreaterThan(20);
+    // Single Undo restores borderRadius back to 0 in one step
+    await undoBtn.click();
+    expect(Number(await borderSection.locator('input.small-num').nth(1).inputValue())).toBe(0);
+
+    // 4) Issue #5: Extreme rightward margin drag must clamp inside slot and never invade sibling
+    const c2RectBefore = await getRect(c2);
+    await dragHandle(page, c1.locator('> .margin-handle.side-left'), 1200, 0, { steps: 8 });
+    const c1RectAfterExtreme = await getRect(c1);
+    const c2RectAfterExtreme = await getRect(c2);
+    expect(c1RectAfterExtreme.right).toBeLessThanOrEqual(c2RectBefore.left + 1);
+    expect(c1RectAfterExtreme.width).toBeGreaterThan(10);
+    expect(Math.abs(c2RectAfterExtreme.left - c2RectBefore.left)).toBeLessThan(1);
+
+    // 5) Issue #2: Multi-select c1 + c2 and press Delete -> deletes BOTH in one Undo step
+    await c1.locator('textarea.amido-text-editor').click();
+    await c2.locator('textarea.amido-text-editor').click({ modifiers: ['Control'] });
+    await expect(page.locator('.stage-surface .amido-container.is-selected')).toHaveCount(2);
+    await page.keyboard.press('Delete');
+    await expect(root.locator('> .amido-slot > .amido-container')).toHaveCount(1);
+    await expect(root.locator('> .amido-slot > .amido-container').nth(0)).toHaveAttribute(
+      'data-container-id',
+      c3Id,
+    );
+    // Single Ctrl+Z restores both c1 and c2
+    await page.keyboard.press('Control+z');
+    await expect(root.locator('> .amido-slot > .amido-container')).toHaveCount(3);
+  });
 });

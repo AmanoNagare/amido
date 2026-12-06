@@ -221,11 +221,67 @@ export function createContainer(
   };
 }
 
+function isZeroSpacing(spacing: { top: number; right: number; bottom: number; left: number }): boolean {
+  return spacing.top === 0 && spacing.right === 0 && spacing.bottom === 0 && spacing.left === 0;
+}
+
+export function isTransparentStructuralWrapper(node: Container): boolean {
+  if (node.text.trim().length > 0 || node.imageSrc !== null) return false;
+  const s = node.style;
+  if (!isZeroSpacing(s.margin) || !isZeroSpacing(s.padding)) return false;
+  const hasVisibleBorder = s.borderWidth > 0 && s.borderStyle !== 'none' && s.borderAlpha > 0;
+  if (hasVisibleBorder) return false;
+  const hasVisibleBg =
+    s.backgroundAlpha > 0 && s.backgroundColor.trim().toLowerCase() !== 'transparent';
+  if (hasVisibleBg) return false;
+  return true;
+}
+
+function normalizeStructuralWrappers(node: Container, isRoot: boolean): Container | null {
+  let changed = false;
+  const normalizedChildren: Container[] = [];
+
+  for (const child of node.children) {
+    const normalized = normalizeStructuralWrappers(child, false);
+    if (normalized === null) {
+      changed = true;
+      continue;
+    }
+    if (normalized !== child) {
+      changed = true;
+    }
+    normalizedChildren.push(normalized);
+  }
+
+  const current = changed ? { ...node, children: normalizedChildren } : node;
+
+  if (!isRoot && isTransparentStructuralWrapper(current)) {
+    if (current.children.length === 0) {
+      return null;
+    }
+    if (current.children.length === 1) {
+      const sole = current.children[0];
+      return {
+        ...sole,
+        style: {
+          ...sole.style,
+          flexGrow: current.style.flexGrow,
+        },
+      };
+    }
+  }
+
+  return current;
+}
+
 export function deleteContainer(root: Container, targetId: string): DeleteContainerResult {
   if (root.id === targetId) {
     return { root, deleted: false, parentId: null };
   }
 
+  const ancestorIds = findPath(root, targetId)
+    .slice(0, -1)
+    .map((n) => n.id);
   let deleted = false;
   let parentId: string | null = null;
 
@@ -252,8 +308,25 @@ export function deleteContainer(root: Container, targetId: string): DeleteContai
     return changed ? { ...node, children: nextChildren } : node;
   }
 
-  const updatedRoot = visit(root);
-  return { root: updatedRoot, deleted, parentId };
+  const rawRoot = visit(root);
+  if (!deleted) {
+    return { root, deleted: false, parentId: null };
+  }
+
+  const updatedRoot = normalizeStructuralWrappers(rawRoot, true) ?? rawRoot;
+  let resolvedParentId: string | null = parentId;
+  if (resolvedParentId && !findContainer(updatedRoot, resolvedParentId)) {
+    resolvedParentId = null;
+    for (let i = ancestorIds.length - 1; i >= 0; i--) {
+      if (findContainer(updatedRoot, ancestorIds[i])) {
+        resolvedParentId = ancestorIds[i];
+        break;
+      }
+    }
+    resolvedParentId = resolvedParentId ?? updatedRoot.id;
+  }
+
+  return { root: updatedRoot, deleted: true, parentId: resolvedParentId };
 }
 
 function mapContainer(

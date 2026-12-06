@@ -115,6 +115,9 @@
   }
 
   function handleKeyDown(event: KeyboardEvent): void {
+    // Ignore key events while an IME composition session is active
+    if (event.isComposing || event.keyCode === 229) return;
+
     const target = event.target as HTMLElement | null;
     const isTypingField =
       target !== null &&

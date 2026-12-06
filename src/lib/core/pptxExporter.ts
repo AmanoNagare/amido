@@ -173,6 +173,163 @@ export function buildPptxSlideElements(slide: Slide): PptxElementDescriptor[] {
   return elements;
 }
 
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array | null {
+  try {
+    const cleaned = base64.replace(/\s+/g, '');
+    if (typeof atob === 'function') {
+      const bin = atob(cleaned);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    }
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(cleaned, 'base64'));
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseSvgDimensions(svgText: string): ImageDimensions | null {
+  const viewBoxMatch = svgText.match(/viewBox\s*=\s*["']\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+  if (viewBoxMatch) {
+    const w = Number(viewBoxMatch[1]);
+    const h = Number(viewBoxMatch[2]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { width: w, height: h };
+    }
+  }
+  const wMatch = svgText.match(/\bwidth\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']/i);
+  const hMatch = svgText.match(/\bheight\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']/i);
+  if (wMatch && hMatch) {
+    const w = Number(wMatch[1]);
+    const h = Number(hMatch[1]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { width: w, height: h };
+    }
+  }
+  return null;
+}
+
+function parseRasterDimensions(bytes: Uint8Array): ImageDimensions | null {
+  // PNG: 8-byte signature + IHDR width/height at offset 16..23
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = dv.getUint32(16, false);
+    const height = dv.getUint32(20, false);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // GIF: "GIF8" + little-endian uint16 width/height at offset 6..9
+  if (
+    bytes.length >= 10 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = dv.getUint16(6, true);
+    const height = dv.getUint16(8, true);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // JPEG: SOI (FF D8) -> scan for SOF0..SOF3 markers
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = 2;
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      const marker = bytes[offset + 1];
+      offset += 2;
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLen = dv.getUint16(offset, false);
+      if (segLen < 2 || offset + segLen > bytes.length) break;
+      if (marker >= 0xc0 && marker <= 0xc3) {
+        const height = dv.getUint16(offset + 3, false);
+        const width = dv.getUint16(offset + 5, false);
+        if (width > 0 && height > 0) return { width, height };
+      }
+      offset += segLen;
+    }
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    bytes.length >= 30 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+    if (chunk === 'VP8X') {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === 'VP8 ' && bytes.length >= 30) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const width = dv.getUint16(26, true) & 0x3fff;
+      const height = dv.getUint16(28, true) & 0x3fff;
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === 'VP8L' && bytes.length >= 25) {
+      const bits = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      if (width > 0 && height > 0) return { width, height };
+    }
+  }
+
+  return null;
+}
+
+export function extractImageDimensionsFromDataUrl(dataUrl: string): ImageDimensions | null {
+  const trimmed = dataUrl.trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx === -1) return null;
+  const header = trimmed.slice(0, commaIdx).toLowerCase();
+  const payload = trimmed.slice(commaIdx + 1);
+
+  if (header.includes('image/svg+xml')) {
+    if (header.includes(';base64')) {
+      const bytes = decodeBase64ToBytes(payload);
+      if (!bytes) return null;
+      return parseSvgDimensions(new TextDecoder('utf-8').decode(bytes));
+    }
+    try {
+      return parseSvgDimensions(decodeURIComponent(payload));
+    } catch {
+      return parseSvgDimensions(payload);
+    }
+  }
+
+  if (header.includes(';base64')) {
+    const bytes = decodeBase64ToBytes(payload);
+    if (!bytes) return null;
+    return parseRasterDimensions(bytes);
+  }
+
+  return null;
+}
+
 export function normalizePptxImageData(imageSrc: string): string {
   const trimmed = imageSrc.trim();
   return trimmed.startsWith('data:') ? trimmed.slice(5) : trimmed;
@@ -180,12 +337,24 @@ export function normalizePptxImageData(imageSrc: string): string {
 
 export function buildPptxImageOptions(el: PptxElementDescriptor): PptxGenJS.ImageProps {
   const fit = el.imageFit ?? 'contain';
+  const imageSrc = el.imageSrc ?? '';
+  let naturalW = el.imageRect.w;
+  let naturalH = el.imageRect.h;
+
+  if (fit === 'contain' || fit === 'cover') {
+    const dims = extractImageDimensionsFromDataUrl(imageSrc);
+    if (dims && dims.width > 0 && dims.height > 0) {
+      naturalW = el.imageRect.w;
+      naturalH = el.imageRect.w * (dims.height / dims.width);
+    }
+  }
+
   const base: PptxGenJS.ImageProps = {
-    data: normalizePptxImageData(el.imageSrc ?? ''),
+    data: normalizePptxImageData(imageSrc),
     x: el.imageRect.x,
     y: el.imageRect.y,
-    w: el.imageRect.w,
-    h: el.imageRect.h,
+    w: naturalW,
+    h: naturalH,
   };
 
   if (fit === 'contain' || fit === 'cover') {

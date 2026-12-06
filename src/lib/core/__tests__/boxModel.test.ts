@@ -8,6 +8,7 @@ import {
   computeBatchAdjustedSpacing,
   computeLayoutRects,
   computeResizedFlexGrowPair,
+  computeSafeSpacingMax,
   computeSpacingDeltaForDrag,
   evaluateSpacingDragSession,
   getOppositeBoxSide,
@@ -454,5 +455,53 @@ describe('Box Model: Drag Resize Calculations (flexGrow / margin / padding)', ()
     expect(afterLeftC1.x).toBe(beforeC1.x + 40);
     expect(afterLeftC1.x + afterLeftC1.width).toBe(beforeC1.x + beforeC1.width);
     expect(afterLeftC2).toEqual(beforeC2);
+  });
+
+  test('computes safe maximum spacing within slot bounds and clamps extreme computeLayoutRects coordinates inside available rect', () => {
+    // Slot width 400px, opposite margin 20px, minInner 24px -> max left margin is 356px
+    expect(
+      computeSafeSpacingMax({
+        slotSpanPx: 400,
+        initialSidePx: 10,
+        oppositeSidePx: 20,
+        mirror: false,
+        minInnerPx: 24,
+      }),
+    ).toBe(356);
+
+    // Symmetric Shift drag on 400px slot (minInner 24px) -> each side capped at floor((400 - 24) / 2) = 188px
+    expect(
+      computeSafeSpacingMax({
+        slotSpanPx: 400,
+        initialSidePx: 10,
+        oppositeSidePx: 10,
+        mirror: true,
+        minInnerPx: 24,
+      }),
+    ).toBe(188);
+
+    // If initialSidePx already exceeds computed safe max, allow reducing from initialSidePx without jumping
+    expect(
+      computeSafeSpacingMax({
+        slotSpanPx: 400,
+        initialSidePx: 380,
+        oppositeSidePx: 20,
+        mirror: false,
+        minInnerPx: 24,
+      }),
+    ).toBe(380);
+
+    // Extreme margins in computeLayoutRects never push borderBox.x / y outside available slot bounds
+    let root = createRootContainer('root');
+    root = updateContainerStyle(root, 'root', {
+      margin: { top: 2000, right: 0, bottom: 0, left: 3000 },
+      padding: createZeroSpacing(),
+      borderWidth: 0,
+    });
+    const rects = computeLayoutRects(root);
+    expect(rects[0].borderBox.x).toBeLessThanOrEqual(SLIDE_WIDTH_PX);
+    expect(rects[0].borderBox.y).toBeLessThanOrEqual(SLIDE_HEIGHT_PX);
+    expect(rects[0].borderBox.width).toBe(0);
+    expect(rects[0].borderBox.height).toBe(0);
   });
 });

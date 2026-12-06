@@ -137,8 +137,8 @@ export function computeLayoutRects(
     const { margin, padding, borderWidth, borderStyle } = node.style;
     const effectiveBorder = borderStyle === 'none' ? 0 : borderWidth;
 
-    const borderX = available.x + margin.left;
-    const borderY = available.y + margin.top;
+    const borderX = Math.min(available.x + available.width, available.x + margin.left);
+    const borderY = Math.min(available.y + available.height, available.y + margin.top);
     const borderWidthPx = Math.max(0, available.width - margin.left - margin.right);
     const borderHeightPx = Math.max(0, available.height - margin.top - margin.bottom);
 
@@ -155,8 +155,8 @@ export function computeLayoutRects(
     const insetBottom = effectiveBorder + padding.bottom;
 
     const contentBox: Rect = {
-      x: borderBox.x + insetLeft,
-      y: borderBox.y + insetTop,
+      x: Math.min(borderBox.x + borderBox.width, borderBox.x + insetLeft),
+      y: Math.min(borderBox.y + borderBox.height, borderBox.y + insetTop),
       width: Math.max(0, borderBox.width - insetLeft - insetRight),
       height: Math.max(0, borderBox.height - insetTop - insetBottom),
     };
@@ -314,6 +314,32 @@ export function computeBatchAdjustedSpacing(
   }
 
   return result;
+}
+
+export interface SafeSpacingMaxInput {
+  slotSpanPx: number;
+  initialSidePx: number;
+  oppositeSidePx: number;
+  mirror: boolean;
+  minInnerPx?: number;
+}
+
+/**
+ * Computes a safe upper bound for interactive margin/padding drag so a container
+ * never collapses past zero or overflows across its slot boundary into siblings.
+ */
+export function computeSafeSpacingMax(input: SafeSpacingMaxInput): number {
+  const { slotSpanPx, initialSidePx, oppositeSidePx, mirror, minInnerPx = 24 } = input;
+  const safeInitial = Math.max(0, Number.isFinite(initialSidePx) ? initialSidePx : 0);
+  if (!Number.isFinite(slotSpanPx) || slotSpanPx <= 0) {
+    return safeInitial;
+  }
+  const safeOpposite = Math.max(0, Number.isFinite(oppositeSidePx) ? oppositeSidePx : 0);
+  const safeMinInner = Math.max(0, Number.isFinite(minInnerPx) ? minInnerPx : 0);
+  const computed = mirror
+    ? Math.max(0, Math.floor((slotSpanPx - safeMinInner) / 2))
+    : Math.max(0, Math.floor(slotSpanPx - safeOpposite - safeMinInner));
+  return Math.max(safeInitial, computed);
 }
 
 export interface SpacingDragSession {

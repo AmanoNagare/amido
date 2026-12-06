@@ -467,4 +467,25 @@ describe('DeckStore: Slide & Selection Management', () => {
     expect(store.getActiveSlide().root.children.map((c) => c.id)).toEqual([c2, c1]);
     expect(store.moveContainerSibling(c1, 1)).toBe(false); // already last
   });
+
+  test('deletes all selected non-root containers atomically in a single undo step and protects root', () => {
+    const store = new DeckStore(createInitialDeck(makeSeqId('init')), makeSeqId('md'));
+    const rootId = store.getActiveSlide().root.id;
+    const c1 = store.createContainer('right');
+    const c2 = store.createContainer('right');
+    const c3 = store.createContainer('right');
+
+    // Multi-select root + c1 + c2 -> deleteSelectedContainer removes c1 & c2 while protecting root
+    store.selectContainer(rootId, false);
+    store.selectContainer(c1, true);
+    store.selectContainer(c2, true);
+
+    expect(store.deleteSelectedContainer()).toBe(true);
+    expect(store.getActiveSlide().root.children.map((c) => c.id)).toEqual([c3]);
+    expect(store.getState().selectedContainerId).toBe(rootId);
+
+    // A single undo restores BOTH c1 and c2 atomically
+    expect(store.undo()).toBe(true);
+    expect(store.getActiveSlide().root.children.map((c) => c.id)).toEqual([c1, c2, c3]);
+  });
 });

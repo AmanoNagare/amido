@@ -135,6 +135,8 @@ function parseContainerStyle(value: unknown, field: string): ContainerStyle {
   };
 }
 
+const IMAGE_DATA_URL_RE = /^data:image\/[a-zA-Z0-9.+-]+(?:;[a-zA-Z0-9=._-]+)*,/i;
+
 function parseImageSrc(value: unknown, field: string): string | null {
   if (value === undefined || value === null) {
     return null;
@@ -142,7 +144,13 @@ function parseImageSrc(value: unknown, field: string): string | null {
   if (typeof value !== 'string') {
     throw new Error(`Invalid "${field}": expected a string or null.`);
   }
-  return value.length > 0 ? value : null;
+  if (value.length === 0) {
+    return null;
+  }
+  if (!IMAGE_DATA_URL_RE.test(value.trim())) {
+    throw new Error(`Invalid "${field}": expected a valid data:image/... Data URL.`);
+  }
+  return value;
 }
 
 function parseImageFit(value: unknown, field: string): ImageFit {
@@ -155,7 +163,7 @@ function parseImageFit(value: unknown, field: string): ImageFit {
   throw new Error(`Invalid "${field}": must be "contain", "cover", or "fill".`);
 }
 
-function parseContainer(value: unknown, path: string): Container {
+function parseContainer(value: unknown, path: string, seenIds: Set<string>): Container {
   if (!isRecord(value)) {
     throw new Error(`Invalid "${path}": expected a Container object.`);
   }
@@ -167,15 +175,21 @@ function parseContainer(value: unknown, path: string): Container {
     throw new Error(`Invalid "${path}.children": expected an array.`);
   }
 
+  const id = assertString(value.id, `${path}.id`);
+  if (seenIds.has(id)) {
+    throw new Error(`Invalid "${path}.id": duplicate container id "${id}" in slide.`);
+  }
+  seenIds.add(id);
+
   return {
-    id: assertString(value.id, `${path}.id`),
+    id,
     direction: direction as FlexDirection,
     text: assertString(value.text, `${path}.text`),
     imageSrc: parseImageSrc(value.imageSrc, `${path}.imageSrc`),
     imageFit: parseImageFit(value.imageFit, `${path}.imageFit`),
     style: parseContainerStyle(value.style, `${path}.style`),
     children: value.children.map((child, idx) =>
-      parseContainer(child, `${path}.children[${idx}]`),
+      parseContainer(child, `${path}.children[${idx}]`, seenIds),
     ),
   };
 }
@@ -185,10 +199,11 @@ function parseSlide(value: unknown, index: number): Slide {
   if (!isRecord(value)) {
     throw new Error(`Invalid "${path}": expected a Slide object.`);
   }
+  const seenIds = new Set<string>();
   return {
     id: assertString(value.id, `${path}.id`),
     name: assertString(value.name, `${path}.name`),
-    root: parseContainer(value.root, `${path}.root`),
+    root: parseContainer(value.root, `${path}.root`, seenIds),
   };
 }
 

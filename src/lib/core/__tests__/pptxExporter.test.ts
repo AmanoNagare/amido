@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import JSZip from 'jszip';
 import { createInitialDeck, createSlide, createZeroSpacing } from '../factory';
 import {
   alphaToPptxTransparency,
   buildPptxImageOptions,
   buildPptxSlideElements,
+  extractImageDimensionsFromDataUrl,
   extractPrimaryFontFace,
   generatePptxBytes,
   normalizePptxColor,
@@ -242,22 +244,32 @@ describe('PPTX Exporter: Layout Projection & Binary Generation', () => {
     const coverOpts = buildPptxImageOptions(imgEl!);
     expect(coverOpts.x).toBe(0.25);
     expect(coverOpts.y).toBe(0.25);
-    expect(coverOpts.w).toBe(9.5);
-    expect(coverOpts.h).toBe(5.125);
     expect(coverOpts.sizing).toEqual({ type: 'cover', w: 9.5, h: 5.125 });
+    // SAMPLE_PNG is 1x1 square -> options w/h preserves 1:1 natural aspect ratio so pptxgenjs computes non-zero crop
+    expect(Number(coverOpts.w) / Number(coverOpts.h)).toBeCloseTo(1, 3);
 
     const containOpts = buildPptxImageOptions({ ...imgEl!, imageFit: 'contain' });
     expect(containOpts.sizing).toEqual({ type: 'contain', w: 9.5, h: 5.125 });
+    expect(Number(containOpts.w) / Number(containOpts.h)).toBeCloseTo(1, 3);
 
     const fillOpts = buildPptxImageOptions({ ...imgEl!, imageFit: 'fill' });
     expect(fillOpts.sizing).toBeUndefined();
+    expect(fillOpts.w).toBe(9.5);
+    expect(fillOpts.h).toBe(5.125);
 
-    // Verify real binary generation embeds image media file inside the PPTX ZIP
+    // Verify natural dimensions parser for PNG & SVG
+    expect(extractImageDimensionsFromDataUrl(SAMPLE_PNG)).toEqual({ width: 1, height: 1 });
+    const svgData = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 160"></svg>').toString('base64')}`;
+    expect(extractImageDimensionsFromDataUrl(svgData)).toEqual({ width: 320, height: 160 });
+
+    // Verify real binary generation embeds image media file AND non-zero <a:srcRect> crop for cover
     const bytes = await generatePptxBytes({ title: 'Image PPTX', slides: [slide] });
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
-    const ascii = new TextDecoder('latin1').decode(bytes);
-    expect(ascii).toContain('ppt/slides/slide1.xml');
-    expect(ascii).toMatch(/ppt\/media\/image[\d-]+\.png/);
+    const zip = await JSZip.loadAsync(bytes);
+    const slideXml = await zip.file('ppt/slides/slide1.xml')!.async('string');
+    expect(Object.keys(zip.files).some((name) => /^ppt\/media\/image[\d-]+\.png$/.test(name))).toBe(true);
+    // Square image in 9.5x5.125 box with cover must crop top & bottom (t > 0, b > 0)
+    expect(slideXml).toMatch(/<a:srcRect[^>]*t="[1-9]\d*"[^>]*b="[1-9]\d*"/);
   });
 });

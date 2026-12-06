@@ -429,4 +429,47 @@ describe('Container Tree: 4-Direction Fractal Creation', () => {
       expect(swapContainers(root, 'gd-1', 'gd-1')).toEqual({ root, swapped: false });
     });
   });
+
+  describe('Transparent structural wrapper cleanup on delete', () => {
+    test('unwraps single-child transparent wrapper after orthogonal split deletion and removes empty wrapper cleanly', () => {
+      const idGen = makeSeqId('cl');
+      let root = createRootContainer('root');
+      root = createContainer(root, 'root', 'right', idGen).root; // cl-1
+      root = createContainer(root, 'root', 'right', idGen).root; // cl-2
+      // Orthogonal bottom split creates transparent wrapper (cl-3) wrapping [cl-1, cl-2], plus sibling cl-4
+      root = createContainer(root, 'root', 'bottom', idGen).root;
+      expect(root.children).toHaveLength(2);
+      const wrapperId = root.children[0].id;
+      const bottomId = root.children[1].id;
+      expect(root.children[0].children.map((c) => c.id)).toEqual(['cl-1', 'cl-2']);
+
+      // Give wrapper flexGrow 2 so we verify flexGrow is preserved when unwrapped
+      root = updateContainerStyle(root, wrapperId, { flexGrow: 2 });
+
+      // Delete cl-1 -> wrapper now has only [cl-2], so wrapper should be unwrapped automatically
+      const afterDel1 = deleteContainer(root, 'cl-1');
+      expect(afterDel1.deleted).toBe(true);
+      expect(findContainer(afterDel1.root, wrapperId)).toBeNull();
+      expect(afterDel1.root.children.map((c) => c.id)).toEqual(['cl-2', bottomId]);
+      expect(afterDel1.root.children[0].style.flexGrow).toBe(2);
+      expect(afterDel1.parentId).toBe('root');
+
+      // Deleting cl-2 leaves only bottomId directly under root with zero leftover wrappers
+      const afterDel2 = deleteContainer(afterDel1.root, 'cl-2');
+      expect(afterDel2.deleted).toBe(true);
+      expect(afterDel2.root.children.map((c) => c.id)).toEqual([bottomId]);
+    });
+
+    test('preserves user-styled containers (non-transparent) even when their only child is deleted', () => {
+      const idGen = makeSeqId('kp');
+      let root = createRootContainer('root');
+      const r1 = createContainer(root, 'root', 'right', idGen); // kp-1 (default styled)
+      const r2 = createContainer(r1.root, 'kp-1', 'bottom', idGen); // kp-2 inside kp-1
+
+      const afterDel = deleteContainer(r2.root, 'kp-2');
+      expect(afterDel.deleted).toBe(true);
+      expect(findContainer(afterDel.root, 'kp-1')).not.toBeNull();
+      expect(afterDel.parentId).toBe('kp-1');
+    });
+  });
 });

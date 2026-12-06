@@ -4,6 +4,7 @@
     buildSlotInlineStyle,
     buildTextInlineStyle,
     computeResizedFlexGrowPair,
+    computeSafeSpacingMax,
     evaluateSpacingDragSession,
     getOppositeBoxSide,
   } from '../core/boxModel';
@@ -82,6 +83,7 @@
     startGrowB: number;
     parentContentSpan: number;
     totalFlex: number;
+    historyCommitted: boolean;
     label: string;
   }
   let siblingDrag = $state<SiblingDragState | null>(null);
@@ -95,7 +97,9 @@
     lastClientX: number;
     lastClientY: number;
     canvasScale: number;
+    slotSpanPx: number | null;
     shiftKey: boolean;
+    historyCommitted: boolean;
     snapshots: SpacingSnapshotEntry[];
     label: string;
   }
@@ -243,7 +247,6 @@
       ? Math.max(1, parentEl.clientWidth - siblingResize.parentPaddingX)
       : Math.max(1, parentEl.clientHeight - siblingResize.parentPaddingY);
 
-    onBeginDrag?.();
     siblingDrag = {
       idA: container.id,
       idB: siblingResize.nextSiblingId,
@@ -253,6 +256,7 @@
       startGrowB: siblingResize.nextSiblingGrow,
       parentContentSpan,
       totalFlex: siblingResize.totalSiblingsFlex,
+      historyCommitted: false,
       label: `${container.style.flexGrow} : ${siblingResize.nextSiblingGrow}`,
     };
   }
@@ -274,8 +278,17 @@
       siblingDrag.totalFlex,
     );
 
-    siblingDrag = { ...siblingDrag, label: `${nextA} : ${nextB}` };
-    onResizeSiblings?.(siblingDrag.idA, nextA, siblingDrag.idB, nextB);
+    const changed = nextA !== siblingDrag.startGrowA || nextB !== siblingDrag.startGrowB;
+    let historyCommitted = siblingDrag.historyCommitted;
+    if (!historyCommitted && changed) {
+      onBeginDrag?.();
+      historyCommitted = true;
+    }
+
+    siblingDrag = { ...siblingDrag, historyCommitted, label: `${nextA} : ${nextB}` };
+    if (historyCommitted) {
+      onResizeSiblings?.(siblingDrag.idA, nextA, siblingDrag.idB, nextB);
+    }
   }
 
   function endSiblingResize(event: PointerEvent): void {
@@ -285,16 +298,54 @@
   }
 
   function applySpacingDragUpdate(state: SpacingDragState): void {
+    let maxValue: number | undefined = undefined;
+    if (state.snapshots.length === 1 && state.slotSpanPx !== null) {
+      const snap = state.snapshots[0].spacing;
+      const opposite = getOppositeBoxSide(state.side);
+      const isHorizontal = state.side === 'left' || state.side === 'right';
+      const effectiveBorder =
+        container.style.borderStyle === 'none' ? 0 : container.style.borderWidth;
+      const paddingAxis = isHorizontal
+        ? container.style.padding.left + container.style.padding.right
+        : container.style.padding.top + container.style.padding.bottom;
+      const minInnerPx = state.mode === 'margin' ? paddingAxis + effectiveBorder * 2 + 24 : 24;
+      maxValue = computeSafeSpacingMax({
+        slotSpanPx: state.slotSpanPx,
+        initialSidePx: snap[state.side],
+        oppositeSidePx: snap[opposite],
+        mirror: state.shiftKey,
+        minInnerPx,
+      });
+    }
+
     const { spacingById } = evaluateSpacingDragSession(
       state,
       state.lastClientX,
       state.lastClientY,
       state.shiftKey,
+      maxValue,
     );
 
+    let anyChanged = false;
     const patches: Record<string, ContainerStylePatch> = {};
-    for (const [id, nextSpacing] of Object.entries(spacingById)) {
-      patches[id] = { [state.mode]: nextSpacing };
+    for (const entry of state.snapshots) {
+      const nextSpacing = spacingById[entry.id];
+      if (!nextSpacing) continue;
+      if (
+        nextSpacing.top !== entry.spacing.top ||
+        nextSpacing.right !== entry.spacing.right ||
+        nextSpacing.bottom !== entry.spacing.bottom ||
+        nextSpacing.left !== entry.spacing.left
+      ) {
+        anyChanged = true;
+      }
+      patches[entry.id] = { [state.mode]: nextSpacing };
+    }
+
+    let historyCommitted = state.historyCommitted;
+    if (!historyCommitted && anyChanged) {
+      onBeginDrag?.();
+      historyCommitted = true;
     }
 
     const ownNext = spacingById[container.id];
@@ -307,9 +358,12 @@
 
     spacingDrag = {
       ...state,
+      historyCommitted,
       label: `${prefix} ${sideText}${countSuffix}: ${valText}`,
     };
-    onBatchStyleChange?.(patches);
+    if (historyCommitted) {
+      onBatchStyleChange?.(patches);
+    }
   }
 
   function startSpacingDrag(
@@ -326,7 +380,22 @@
       ? getSpacingSnapshots(mode, container.id)
       : [{ id: container.id, spacing: { ...container.style[mode] } }];
 
-    onBeginDrag?.();
+    const isHorizontal = side === 'left' || side === 'right';
+    let slotSpanPx: number | null = null;
+    if (slotEl) {
+      const rawSpan = isHorizontal ? slotEl.clientWidth : slotEl.clientHeight;
+      if (mode === 'margin') {
+        slotSpanPx = rawSpan;
+      } else {
+        const effectiveBorder =
+          container.style.borderStyle === 'none' ? 0 : container.style.borderWidth;
+        const marginAxis = isHorizontal
+          ? container.style.margin.left + container.style.margin.right
+          : container.style.margin.top + container.style.margin.bottom;
+        slotSpanPx = Math.max(0, rawSpan - marginAxis - effectiveBorder * 2);
+      }
+    }
+
     const initial: SpacingDragState = {
       mode,
       side,
@@ -335,7 +404,9 @@
       lastClientX: event.clientX,
       lastClientY: event.clientY,
       canvasScale: safeScale,
+      slotSpanPx,
       shiftKey: event.shiftKey,
+      historyCommitted: false,
       snapshots,
       label: `${mode === 'margin' ? 'M' : 'P'} ${side}: ${container.style[mode][side]}px`,
     };

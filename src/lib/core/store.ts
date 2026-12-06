@@ -404,7 +404,39 @@ export class DeckStore {
   }
 
   deleteSelectedContainer(): boolean {
-    return this.deleteContainerById(this.primarySelectedId);
+    const slide = this.getActiveSlide();
+    const targetIds = this.selectedContainerIds.filter((id) => id !== slide.root.id);
+    if (targetIds.length === 0) return false;
+    if (targetIds.length === 1) {
+      return this.deleteContainerById(targetIds[0]);
+    }
+
+    let nextRoot = slide.root;
+    let anyDeleted = false;
+    let lastParentId: string | null = null;
+
+    for (const id of targetIds) {
+      if (!findContainer(nextRoot, id)) continue;
+      const result = deleteContainer(nextRoot, id);
+      if (result.deleted) {
+        nextRoot = result.root;
+        anyDeleted = true;
+        lastParentId = result.parentId;
+      }
+    }
+
+    if (!anyDeleted) return false;
+
+    this.pushHistory();
+    this.replaceActiveSlideRoot(nextRoot);
+
+    const remaining = this.selectedContainerIds.filter(
+      (id) => !targetIds.includes(id) && findContainer(nextRoot, id) !== null,
+    );
+    const fallbackParent =
+      lastParentId && findContainer(nextRoot, lastParentId) ? lastParentId : nextRoot.id;
+    this.selectedContainerIds = remaining.length > 0 ? remaining : [fallbackParent];
+    return true;
   }
 
   deleteContainerById(containerId: string): boolean {

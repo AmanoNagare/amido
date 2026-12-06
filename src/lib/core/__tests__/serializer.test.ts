@@ -237,4 +237,26 @@ describe('Serializer: Versioned JSON Round-Trip & Validation', () => {
     const legacyRestored = deserializeDeck(JSON.stringify(raw));
     expect(legacyRestored.defaults).toBeUndefined();
   });
+
+  test('rejects unsafe or non-image imageSrc schemes and duplicate container IDs within a slide', () => {
+    const deck = buildComplexDeck();
+    const baseJson = serializeDeck(deck);
+
+    for (const unsafeSrc of ['javascript:alert(1)', 'https://example.com/pic.png', 'corrupted']) {
+      const badImg = JSON.parse(baseJson) as {
+        schemaVersion: number;
+        deck: { slides: Array<{ root: Record<string, unknown> }> };
+      };
+      badImg.deck.slides[0].root.imageSrc = unsafeSrc;
+      expect(() => deserializeDeck(JSON.stringify(badImg))).toThrow(/imageSrc/i);
+    }
+
+    // Duplicate container IDs in the same slide must be rejected
+    const dupId = JSON.parse(baseJson) as {
+      schemaVersion: number;
+      deck: { slides: Array<{ root: { id: string; children: Array<{ id: string }> } }> };
+    };
+    dupId.deck.slides[0].root.children[0].id = dupId.deck.slides[0].root.id;
+    expect(() => deserializeDeck(JSON.stringify(dupId))).toThrow(/duplicate/i);
+  });
 });

@@ -1,6 +1,12 @@
 <script lang="ts">
   import { findFirstLeaf } from '../core/tree';
-  import type { BorderStyle, BoxSpacing, ImageFit, TextAlign } from '../core/types';
+  import type {
+    BorderStyle,
+    BoxSpacing,
+    ContainerStylePatch,
+    ImageFit,
+    TextAlign,
+  } from '../core/types';
   import { isImageFile, readImageFileAsDataUrl } from '../platform/io';
   import type { EditorController } from '../state/editor.svelte';
   import TreeOutlinerNode from './TreeOutlinerNode.svelte';
@@ -17,6 +23,8 @@
   let activeTab = $state<InspectorTab>('style');
   let draggingNodeId = $state<string | null>(null);
   let imageFileInput: HTMLInputElement | undefined = $state();
+  let rangeDragActive = false;
+  let rangeHistoryCommitted = false;
 
   const node = $derived(editor.selectedContainer);
   const style = $derived(node.style);
@@ -89,22 +97,47 @@
     editor.updateDefaultPadding({ [side]: Math.max(0, parseNumber(event, 0)) });
   }
 
-  function updateBackgroundAlphaPct(pct: number): void {
+  function beginRangeDrag(): void {
+    rangeDragActive = true;
+    rangeHistoryCommitted = false;
+  }
+
+  function endRangeDrag(): void {
+    rangeDragActive = false;
+    rangeHistoryCommitted = false;
+  }
+
+  function applySelectedStyleFromInput(patch: ContainerStylePatch, fromRange = false): void {
+    if (fromRange && rangeDragActive) {
+      if (!rangeHistoryCommitted) {
+        editor.pushHistorySnapshot();
+        rangeHistoryCommitted = true;
+      }
+      editor.updateSelectedStyle(patch, false);
+      return;
+    }
+    editor.updateSelectedStyle(patch, true);
+  }
+
+  function updateBackgroundAlphaPct(pct: number, fromRange = false): void {
     const clampedPct = Math.min(100, Math.max(0, Math.round(pct)));
     const nextAlpha = clampedPct / 100;
     const nextColor =
       nextAlpha > 0 && style.backgroundColor.trim().toLowerCase() === 'transparent'
         ? '#f8fafc'
         : style.backgroundColor;
-    editor.updateSelectedStyle({
-      backgroundColor: nextColor,
-      backgroundAlpha: nextAlpha,
-    });
+    applySelectedStyleFromInput(
+      {
+        backgroundColor: nextColor,
+        backgroundAlpha: nextAlpha,
+      },
+      fromRange,
+    );
   }
 
-  function updateBorderAlphaPct(pct: number): void {
+  function updateBorderAlphaPct(pct: number, fromRange = false): void {
     const clampedPct = Math.min(100, Math.max(0, Math.round(pct)));
-    editor.updateSelectedStyle({ borderAlpha: clampedPct / 100 });
+    applySelectedStyleFromInput({ borderAlpha: clampedPct / 100 }, fromRange);
   }
 
   function updateDefaultBgAlphaPct(pct: number): void {
@@ -471,7 +504,10 @@
               max="100"
               step="1"
               value={borderAlphaPct}
-              oninput={(e) => updateBorderAlphaPct(parseNumber(e, 100))}
+              onpointerdown={beginRangeDrag}
+              onpointerup={endRangeDrag}
+              onpointercancel={endRangeDrag}
+              oninput={(e) => updateBorderAlphaPct(parseNumber(e, 100), true)}
             />
             <input
               type="number"
@@ -504,8 +540,11 @@
               max="80"
               step="1"
               value={Math.min(80, style.borderRadius)}
+              onpointerdown={beginRangeDrag}
+              onpointerup={endRangeDrag}
+              onpointercancel={endRangeDrag}
               oninput={(e) =>
-                editor.updateSelectedStyle({ borderRadius: Math.max(0, parseNumber(e, 0)) })}
+                applySelectedStyleFromInput({ borderRadius: Math.max(0, parseNumber(e, 0)) }, true)}
             />
             <input
               type="number"
@@ -560,7 +599,10 @@
                 max="100"
                 step="1"
                 value={bgAlphaPct}
-                oninput={(e) => updateBackgroundAlphaPct(parseNumber(e, 100))}
+                onpointerdown={beginRangeDrag}
+                onpointerup={endRangeDrag}
+                onpointercancel={endRangeDrag}
+                oninput={(e) => updateBackgroundAlphaPct(parseNumber(e, 100), true)}
               />
               <input
                 type="number"
@@ -594,8 +636,11 @@
               max="6"
               step="0.1"
               value={Math.min(6, style.flexGrow)}
+              onpointerdown={beginRangeDrag}
+              onpointerup={endRangeDrag}
+              onpointercancel={endRangeDrag}
               oninput={(e) =>
-                editor.updateSelectedStyle({ flexGrow: Math.max(0.1, parseNumber(e, 1)) })}
+                applySelectedStyleFromInput({ flexGrow: Math.max(0.1, parseNumber(e, 1)) }, true)}
             />
             <input
               type="number"
